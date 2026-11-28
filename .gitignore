@@ -1,0 +1,5 @@
+# 临时下载与工作目录
+.work/
+.cache/
+*.log
+.DS_Store
