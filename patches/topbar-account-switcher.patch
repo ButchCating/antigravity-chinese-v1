@@ -1,5 +1,68 @@
+diff --git a/meter-accounts.js b/meter-accounts.js
+index 9e7653a..6cc1730 100644
+--- a/meter-accounts.js
++++ b/meter-accounts.js
+@@ -2222,11 +2222,17 @@ function createAccountsManager(options = {}) {
+     /**
+      * 启动 OAuth2 本地回环授权流程并添加账号（分阶段报错与脱敏记录；凭据持久化成功后不随初始配额失败回滚）
+      */
++    let activeOAuthCancel = null;
+     async function startOAuthLogin({ openExternal = options.openExternal || null, timeoutMs = 120000 } = {}) {
++      if (typeof activeOAuthCancel === 'function') {
++        try { activeOAuthCancel(); } catch { }
++        activeOAuthCancel = null;
++      }
+       const stateStr = crypto.randomBytes(16).toString('hex');
+       let server = null;
+       let boundPort = 0;
+       let curStage = 'oauth_callback_bind';
++      let cancelledBySuperseded = false;
+ 
+       const logFailAndReturn = (stage, err, extraDiag = {}) => {
+         const diag = err?.diagnostics || {};
+@@ -2267,10 +2273,21 @@ function createAccountsManager(options = {}) {
+           const timer = setTimeout(() => {
+             if (settled) return;
+             settled = true;
++            if (activeOAuthCancel === cancelThis) activeOAuthCancel = null;
+             try { server?.close(); } catch { }
+             reject(attachStageErrorMeta(new Error('OAuth 授权超时（请重新点击登录添加后在浏览器完成授权）'), curStage, '127.0.0.1', null, null));
+           }, timeoutMs);
+ 
++          const cancelThis = () => {
++            if (settled) return;
++            settled = true;
++            cancelledBySuperseded = true;
++            clearTimeout(timer);
++            try { server?.close(); } catch { }
++            resolve('');
++          };
++          activeOAuthCancel = cancelThis;
++
+           const handleReq = (req, res) => {
+             try {
+               const reqUrl = new URL(req.url || '/', `http://127.0.0.1:${boundPort}`);
+@@ -2298,6 +2315,7 @@ function createAccountsManager(options = {}) {
+                 res.end('<html><body><h3>✅ 授权回调已接收，正在返回 Antigravity Context Meter…</h3><script>setTimeout(()=>window.close(),1500)</script></body></html>');
+                 if (!settled) {
+                   settled = true;
++                  if (activeOAuthCancel === cancelThis) activeOAuthCancel = null;
+                   clearTimeout(timer);
+                   try { server?.close(); } catch { }
+                   resolve(codeParam);
+@@ -2381,6 +2399,10 @@ function createAccountsManager(options = {}) {
+         return logFailAndReturn(e?.stage || curStage, e, { targetHost: '127.0.0.1', proxySource: 'loopback_direct' });
+       }
+ 
++      if (cancelledBySuperseded || !code) {
++        return { ok: false, cancelled: true };
++      }
++
+       const redirectUri = `http://127.0.0.1:${boundPort}`;
+       const loginOAuthCfg = resolveAntigravityOAuthConfig(oauthResolveOpts);
+       let tokData;
 diff --git a/src/renderer/main.js b/src/renderer/main.js
-index 2cf9d19..21ac265 100644
+index 2cf9d19..f8fcebf 100644
 --- a/src/renderer/main.js
 +++ b/src/renderer/main.js
 @@ -30399,6 +30399,9 @@ speedPkSelection = speedPkSelection.filter(v => v !== id);
@@ -12,7 +75,55 @@ index 2cf9d19..21ac265 100644
      syncHostSettingsUi();
    }
  
-@@ -30663,6 +30666,265 @@ speedPkSelection = speedPkSelection.filter(v => v !== id);
+@@ -30602,10 +30605,16 @@ speedPkSelection = speedPkSelection.filter(v => v !== id);
+   });
+ 
+   async function performAccountAction(action, extraPayload = {}) {
+-    if (accountsUiState.busy) return null;
++    const canSupersedeOAuth = action === 'oauth_login' && accountsUiState.activeAction === 'oauth_login';
++    if (accountsUiState.busy && !canSupersedeOAuth) return null;
++    const myToken = (accountsUiState.actionToken || 0) + 1;
++    accountsUiState.actionToken = myToken;
++    accountsUiState.activeAction = action;
+     accountsUiState.busy = true;
+     accountsUiState.mutationSeq += 1;
+-    accountsUiState.feedback = t('accounts.actionBusy');
++    accountsUiState.feedback = action === 'oauth_login'
++      ? '已打开浏览器授权页，请完成登录（如误关页面，可再次点击「+ 添加账号」重新打开）'
++      : t('accounts.actionBusy');
+     accountsUiState.feedbackTone = 'info';
+     renderAccountsOverviewSection();
+     try {
+@@ -30616,6 +30625,7 @@ speedPkSelection = speedPkSelection.filter(v => v !== id);
+         liveRoute: '/accounts-action',
+         liveBody: { action, ...extraPayload }
+       });
++      if (accountsUiState.actionToken !== myToken) return null;
+       accountsUiState.mutationSeq += 1;
+       const out = res?.result || {};
+       if (out.overview) accountsUiState.overview = out.overview;
+@@ -30638,14 +30648,18 @@ speedPkSelection = speedPkSelection.filter(v => v !== id);
+       }
+       return out;
+     } catch (e) {
++      if (accountsUiState.actionToken !== myToken) return null;
+       accountsUiState.mutationSeq += 1;
+       const errTxt = e.message || t('accounts.actionFail');
+       accountsUiState.feedback = typeof translateBackendText === 'function' ? translateBackendText(errTxt) : errTxt;
+       accountsUiState.feedbackTone = 'error';
+       return { ok: false, error: e.message };
+     } finally {
+-      accountsUiState.busy = false;
+-      renderAccountsOverviewSection();
++      if (accountsUiState.actionToken === myToken) {
++        accountsUiState.busy = false;
++        accountsUiState.activeAction = null;
++        renderAccountsOverviewSection();
++      }
+     }
+   }
+ 
+@@ -30663,6 +30677,271 @@ speedPkSelection = speedPkSelection.filter(v => v !== id);
    el('btn-quota-open-accounts-settings')?.addEventListener('click', () => openPluginAccountsTab());
    el('btn-quota-entry-refresh-accts')?.addEventListener('click', () => void refreshAccountsOverview({ silent: false, refreshAllRemote: true }));
    el('btn-keepalive-stop')?.addEventListener('click', () => void performAccountAction('stop_keepalive', { reason: 'manual_button' }));
@@ -100,6 +211,12 @@ index 2cf9d19..21ac265 100644
 +    if (presetBtn) {
 +      presetBtn.disabled = accountsUiState.busy;
 +      presetBtn.textContent = autoOn ? '停用' : '一键启用';
++    }
++    const addBtn = el('acct-qm-add');
++    if (addBtn) {
++      addBtn.textContent = (accountsUiState.busy && accountsUiState.activeAction === 'oauth_login')
++        ? '重新打开登录'
++        : '+ 添加账号';
 +    }
 +
 +    const listEl = el('acct-qm-list');

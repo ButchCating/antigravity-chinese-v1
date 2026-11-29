@@ -135,7 +135,7 @@ if [[ "$INSTALL_METER" -eq 1 ]]; then
   METER_DIR="$WORK_DIR/antigravity-context-viewer"
   if [[ -d "$METER_DIR/.git" ]]; then
     info "更新本地 antigravity-context-viewer..."
-    git -C "$METER_DIR" checkout -- src/renderer/ meter-renderer.js 2>/dev/null || true
+    git -C "$METER_DIR" checkout -- src/renderer/ meter-renderer.js meter-accounts.js 2>/dev/null || true
     git -C "$METER_DIR" pull --ff-only || warn "git pull 跳过，继续使用当前本地版本"
   else
     info "拉取 antigravity-context-viewer（浅克隆）..."
