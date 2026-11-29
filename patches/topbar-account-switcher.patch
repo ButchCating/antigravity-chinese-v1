@@ -1,0 +1,530 @@
+diff --git a/src/renderer/main.js b/src/renderer/main.js
+index 2cf9d19..1470865 100644
+--- a/src/renderer/main.js
++++ b/src/renderer/main.js
+@@ -30399,6 +30399,9 @@ speedPkSelection = speedPkSelection.filter(v => v !== id);
+     syncQuotaAccountsSummaryCard(ov);
+     syncTokenAccountFilterOptions(ANTIGRAVITY_TOKEN_DATA.rawPayload);
+     if (accountsUiState.removeModal?.open) renderAccountRemoveModal();
++    if (typeof renderTopbarAccountQuickMenu === 'function') {
++      renderTopbarAccountQuickMenu(ov, displayFeedback, displayTone);
++    }
+     syncHostSettingsUi();
+   }
+ 
+@@ -30663,6 +30666,180 @@ speedPkSelection = speedPkSelection.filter(v => v !== id);
+   el('btn-quota-open-accounts-settings')?.addEventListener('click', () => openPluginAccountsTab());
+   el('btn-quota-entry-refresh-accts')?.addEventListener('click', () => void refreshAccountsOverview({ silent: false, refreshAllRemote: true }));
+   el('btn-keepalive-stop')?.addEventListener('click', () => void performAccountAction('stop_keepalive', { reason: 'manual_button' }));
++
++  // 顶栏一键快捷切号按钮与下拉菜单
++  let topbarAccountMenuOpen = false;
++  function closeTopbarAccountMenu() {
++    topbarAccountMenuOpen = false;
++    const menu = el('account-quick-menu');
++    const trigger = el('badge-account');
++    if (menu) menu.hidden = true;
++    if (trigger) trigger.setAttribute('aria-expanded', 'false');
++  }
++
++  function positionTopbarAccountMenu() {
++    const menu = el('account-quick-menu');
++    const trigger = el('badge-account');
++    if (!menu || !trigger || menu.hidden) return;
++    const rect = trigger.getBoundingClientRect();
++    const vw = window.innerWidth || 1280;
++    const menuW = Math.min(288, vw - 24);
++    const rightPx = Math.max(12, Math.min(vw - menuW - 12, Math.round(vw - rect.right)));
++    const topPx = Math.max(32, Math.round(rect.bottom + 6));
++    menu.style.top = `${topPx}px`;
++    menu.style.right = `${rightPx}px`;
++  }
++
++  function resolveAccountPrimaryQuotaPct(acc) {
++    const pools = Array.isArray(acc?.quotaSnapshot?.pools) ? acc.quotaSnapshot.pools : [];
++    let best = null;
++    for (const p of pools) {
++      if (!p || p.noPermission) continue;
++      if (p.poolKey !== 'shared_gemini_main' && p.poolKey !== 'shared_3p_pool' && p.poolKey !== 'shared_gemini_argon') continue;
++      const buckets = Array.isArray(p.buckets) ? p.buckets.filter(Boolean) : [];
++      const b5h = buckets.find(b => b.windowKey === '5h' || b.windowShort === '5h') || buckets[0] || p;
++      const frac = b5h?.remainingFraction;
++      if (frac !== null && frac !== undefined && Number.isFinite(Number(frac))) {
++        const pct = Math.max(0, Math.min(100, Math.round(Number(frac) * 100)));
++        if (best === null || pct < best) best = pct;
++      }
++    }
++    return best;
++  }
++
++  function renderTopbarAccountQuickMenu(ovOverride = null, feedbackText = '', feedbackTone = 'info') {
++    const ov = ovOverride || accountsUiState.overview || { accounts: [] };
++    const accts = Array.isArray(ov.accounts) ? ov.accounts : [];
++    const activeAcc = accts.find(a => a?.isActive) || null;
++
++    const trigger = el('badge-account');
++    const labelEl = el('badge-account-label');
++    if (trigger) trigger.dataset.busy = accountsUiState.busy ? 'true' : 'false';
++    if (labelEl) {
++      const rawEmail = activeAcc?.email || ov.activeAccountEmail || ANTIGRAVITY_TOKEN_DATA.planStatus?.email || '';
++      const shortName = rawEmail ? rawEmail.split('@')[0].slice(0, 10) : '';
++      labelEl.textContent = shortName || '切号';
++      if (trigger) {
++        trigger.title = rawEmail
++          ? `当前账号：${rawEmail}（点击快捷切号，保留会话）`
++          : '快捷切换账号（保留当前会话）';
++      }
++    }
++
++    const fbEl = el('acct-qm-feedback');
++    if (fbEl) {
++      const txt = feedbackText || accountsUiState.feedback || '';
++      const tone = feedbackText ? feedbackTone : accountsUiState.feedbackTone;
++      fbEl.hidden = !txt;
++      fbEl.textContent = txt;
++      fbEl.className = `acct-qm-feedback${tone === 'error' ? ' is-error' : (tone === 'success' ? ' is-success' : '')}`;
++    }
++
++    const listEl = el('acct-qm-list');
++    if (!listEl) return;
++    listEl.replaceChildren();
++    if (!accts.length) {
++      const empty = document.createElement('div');
++      empty.className = 'acct-qm-empty';
++      empty.textContent = '暂无已保存账号。先点下方「导入当前」保存当前账号，再点「+ 添加账号」授权备用号即可一键切换。';
++      listEl.appendChild(empty);
++      return;
++    }
++
++    for (const acc of accts) {
++      const item = document.createElement('button');
++      item.type = 'button';
++      item.className = `acct-qm-item${acc.isActive ? ' is-active' : ''}`;
++      item.disabled = Boolean(acc.isActive) || accountsUiState.busy || !acc.hasRefreshToken || Boolean(acc.authInvalid);
++
++      const mainCol = document.createElement('div');
++      mainCol.className = 'acct-qm-item-main';
++      const emailEl = document.createElement('div');
++      emailEl.className = 'acct-qm-email';
++      emailEl.textContent = acc.email || acc.maskedEmail || '未知账号';
++      emailEl.title = acc.email || '';
++      const subEl = document.createElement('div');
++      subEl.className = 'acct-qm-sub';
++      if (acc.authInvalid) {
++        subEl.textContent = '授权已失效，请重新添加';
++      } else if (!acc.hasRefreshToken) {
++        subEl.textContent = '缺少凭据，请重新登录添加';
++      } else {
++        subEl.textContent = acc.tierName || acc.tierId || (acc.isActive ? '当前使用中' : '点击切换并保留会话');
++      }
++      mainCol.appendChild(emailEl);
++      mainCol.appendChild(subEl);
++
++      const rightCol = document.createElement('div');
++      rightCol.className = 'acct-qm-right';
++      const pct = resolveAccountPrimaryQuotaPct(acc);
++      if (pct !== null) {
++        const qBadge = document.createElement('span');
++        qBadge.className = `acct-qm-quota${pct >= 50 ? ' is-good' : (pct >= 20 ? ' is-warn' : ' is-low')}`;
++        qBadge.textContent = `${pct}%`;
++        rightCol.appendChild(qBadge);
++      }
++      if (acc.isActive) {
++        const tag = document.createElement('span');
++        tag.className = 'acct-qm-tag';
++        tag.textContent = '当前';
++        rightCol.appendChild(tag);
++      } else {
++        const go = document.createElement('span');
++        go.className = 'acct-qm-go';
++        go.textContent = '切换';
++        rightCol.appendChild(go);
++      }
++
++      item.appendChild(mainCol);
++      item.appendChild(rightCol);
++      if (!acc.isActive) {
++        item.addEventListener('click', () => {
++          void performAccountAction('switch', { email: acc.email });
++        });
++      }
++      listEl.appendChild(item);
++    }
++  }
++
++  el('badge-account')?.addEventListener('click', (e) => {
++    e.stopPropagation();
++    const menu = el('account-quick-menu');
++    const trigger = el('badge-account');
++    if (!menu || !trigger) return;
++    topbarAccountMenuOpen = !topbarAccountMenuOpen;
++    menu.hidden = !topbarAccountMenuOpen;
++    trigger.setAttribute('aria-expanded', topbarAccountMenuOpen ? 'true' : 'false');
++    if (topbarAccountMenuOpen) {
++      if (typeof hideOverflowMenu === 'function') hideOverflowMenu();
++      renderTopbarAccountQuickMenu();
++      positionTopbarAccountMenu();
++      void refreshAccountsOverview({ silent: true });
++    }
++  });
++  el('acct-qm-refresh')?.addEventListener('click', () => void refreshAccountsOverview({ silent: false, refreshAllRemote: true }));
++  el('acct-qm-manage')?.addEventListener('click', () => {
++    closeTopbarAccountMenu();
++    openPluginAccountsTab();
++  });
++  el('acct-qm-import')?.addEventListener('click', () => void performAccountAction('import_current'));
++  el('acct-qm-add')?.addEventListener('click', () => void performAccountAction('oauth_login'));
++  document.addEventListener('click', (e) => {
++    if (!topbarAccountMenuOpen) return;
++    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
++    const menu = el('account-quick-menu');
++    const trigger = el('badge-account');
++    if ((menu && path.includes(menu)) || (trigger && path.includes(trigger))) return;
++    closeTopbarAccountMenu();
++  });
++  document.addEventListener('keydown', (e) => {
++    if (topbarAccountMenuOpen && e.key === 'Escape') closeTopbarAccountMenu();
++  });
++  setTimeout(() => {
++    if (!state.disposed && !accountsUiState.overview) {
++      void refreshAccountsOverview({ silent: true });
++    }
++  }, 1500);
+   async function onAutoSwitchMasterToggle(e) {
+     const chk = el('chk-auto-switch-enabled');
+     const ov = accountsUiState.overview || { autoSwitch: {} };
+diff --git a/src/renderer/styles.css b/src/renderer/styles.css
+index b76a4e7..906cf6c 100644
+--- a/src/renderer/styles.css
++++ b/src/renderer/styles.css
+@@ -1265,6 +1265,288 @@
+       color: #FF2E88;
+     }
+ 
++    /* 单元 4b: 顶栏一键快捷切号按钮与下拉菜单 */
++    #badge-account {
++      color: var(--ag-toolbar-fg);
++      min-width: 46px;
++      max-width: 112px;
++      padding: 0 7px;
++      gap: 4px;
++      justify-content: center;
++      transition: transform 0.08s cubic-bezier(0.2, 0, 0, 1), background-color 0.12s ease, opacity 0.12s ease;
++      user-select: none;
++      -webkit-user-select: none;
++    }
++
++    #badge-account:hover,
++    #badge-account:focus-visible,
++    #badge-account[aria-expanded="true"] {
++      color: var(--ag-toolbar-fg-hover);
++      background: rgba(127, 127, 127, 0.12);
++    }
++
++    #badge-account:active {
++      transform: scale(0.94);
++    }
++
++    #badge-account[data-busy="true"] {
++      cursor: wait;
++      opacity: 0.72;
++    }
++
++    .acct-quick-icon {
++      font-size: 11px;
++      font-weight: 700;
++      line-height: 1;
++      color: var(--ag-custom-token-accent, var(--ag-token-accent-default));
++      flex-shrink: 0;
++    }
++
++    #badge-account-label {
++      overflow: hidden;
++      text-overflow: ellipsis;
++      white-space: nowrap;
++      font-size: 11px;
++      font-weight: 600;
++    }
++
++    #account-quick-menu {
++      box-sizing: border-box;
++      position: fixed;
++      top: 38px;
++      right: 12px;
++      z-index: 2147483646;
++      width: 288px;
++      max-width: calc(100vw - 24px);
++      padding: 8px;
++      border-radius: 12px;
++      border: 1px solid var(--ag-float-border);
++      background: var(--ag-float-bg);
++      color: var(--ag-text-primary);
++      box-shadow: var(--ag-float-shadow);
++      backdrop-filter: blur(14px);
++      -webkit-backdrop-filter: blur(14px);
++      transform-origin: top right;
++    }
++
++    #account-quick-menu[hidden] {
++      display: none !important;
++    }
++
++    .acct-qm-head {
++      display: flex;
++      align-items: center;
++      justify-content: space-between;
++      gap: 6px;
++      padding: 2px 4px 6px;
++      border-bottom: 1px solid rgba(127, 127, 127, 0.16);
++      margin-bottom: 6px;
++    }
++
++    .acct-qm-title {
++      font-size: 12px;
++      font-weight: 700;
++      color: var(--ag-text-primary);
++    }
++
++    .acct-qm-head-actions {
++      display: flex;
++      align-items: center;
++      gap: 4px;
++    }
++
++    .acct-qm-mini-btn {
++      border: 1px solid rgba(127, 127, 127, 0.24);
++      background: transparent;
++      color: var(--ag-text-secondary);
++      border-radius: 6px;
++      padding: 2px 7px;
++      font-size: 11px;
++      cursor: pointer;
++      transition: background-color 0.12s ease, color 0.12s ease;
++    }
++
++    .acct-qm-mini-btn:hover {
++      background: rgba(127, 127, 127, 0.14);
++      color: var(--ag-text-primary);
++    }
++
++    .acct-qm-feedback {
++      font-size: 11px;
++      line-height: 1.4;
++      padding: 5px 7px;
++      border-radius: 7px;
++      margin-bottom: 6px;
++      background: rgba(59, 130, 246, 0.12);
++      color: var(--ag-text-primary);
++      word-break: break-word;
++    }
++
++    .acct-qm-feedback.is-success {
++      background: rgba(34, 197, 94, 0.14);
++      color: #22c55e;
++    }
++
++    .acct-qm-feedback.is-error {
++      background: rgba(239, 68, 68, 0.14);
++      color: #ef4444;
++    }
++
++    .acct-qm-list {
++      display: flex;
++      flex-direction: column;
++      gap: 4px;
++      max-height: 240px;
++      overflow-y: auto;
++    }
++
++    .acct-qm-empty {
++      font-size: 11.5px;
++      color: var(--ag-text-secondary);
++      text-align: center;
++      padding: 12px 6px;
++      line-height: 1.5;
++    }
++
++    .acct-qm-item {
++      width: 100%;
++      box-sizing: border-box;
++      display: flex;
++      align-items: center;
++      justify-content: space-between;
++      gap: 8px;
++      padding: 7px 8px;
++      border-radius: 8px;
++      border: 1px solid transparent;
++      background: rgba(127, 127, 127, 0.06);
++      color: var(--ag-text-primary);
++      text-align: left;
++      cursor: pointer;
++      transition: background-color 0.12s ease, border-color 0.12s ease;
++    }
++
++    .acct-qm-item:hover:not(:disabled) {
++      background: rgba(127, 127, 127, 0.14);
++      border-color: rgba(127, 127, 127, 0.24);
++    }
++
++    .acct-qm-item.is-active {
++      background: rgba(34, 197, 94, 0.1);
++      border-color: rgba(34, 197, 94, 0.32);
++      cursor: default;
++    }
++
++    .acct-qm-item:disabled:not(.is-active) {
++      opacity: 0.52;
++      cursor: not-allowed;
++    }
++
++    .acct-qm-item-main {
++      min-width: 0;
++      flex: 1;
++      display: flex;
++      flex-direction: column;
++      gap: 2px;
++    }
++
++    .acct-qm-email {
++      font-size: 11.5px;
++      font-weight: 600;
++      overflow: hidden;
++      text-overflow: ellipsis;
++      white-space: nowrap;
++    }
++
++    .acct-qm-sub {
++      font-size: 10.5px;
++      color: var(--ag-text-secondary);
++      overflow: hidden;
++      text-overflow: ellipsis;
++      white-space: nowrap;
++    }
++
++    .acct-qm-right {
++      display: flex;
++      align-items: center;
++      gap: 5px;
++      flex-shrink: 0;
++    }
++
++    .acct-qm-quota {
++      font-size: 10.5px;
++      font-weight: 700;
++      padding: 1px 6px;
++      border-radius: 999px;
++      background: rgba(127, 127, 127, 0.14);
++      color: var(--ag-text-secondary);
++    }
++
++    .acct-qm-quota.is-good {
++      background: rgba(34, 197, 94, 0.14);
++      color: #22c55e;
++    }
++
++    .acct-qm-quota.is-warn {
++      background: rgba(245, 158, 11, 0.16);
++      color: #f59e0b;
++    }
++
++    .acct-qm-quota.is-low {
++      background: rgba(239, 68, 68, 0.16);
++      color: #ef4444;
++    }
++
++    .acct-qm-tag {
++      font-size: 10px;
++      font-weight: 700;
++      padding: 2px 6px;
++      border-radius: 6px;
++      background: rgba(34, 197, 94, 0.18);
++      color: #22c55e;
++    }
++
++    .acct-qm-go {
++      font-size: 10.5px;
++      font-weight: 600;
++      color: var(--ag-custom-token-accent, #3b82f6);
++    }
++
++    .acct-qm-foot {
++      display: flex;
++      align-items: center;
++      gap: 6px;
++      margin-top: 7px;
++      padding-top: 6px;
++      border-top: 1px solid rgba(127, 127, 127, 0.16);
++    }
++
++    .acct-qm-foot-btn {
++      flex: 1;
++      border: 1px solid rgba(127, 127, 127, 0.24);
++      background: transparent;
++      color: var(--ag-text-primary);
++      border-radius: 7px;
++      padding: 5px 8px;
++      font-size: 11px;
++      font-weight: 600;
++      cursor: pointer;
++      transition: background-color 0.12s ease;
++    }
++
++    .acct-qm-foot-btn:hover {
++      background: rgba(127, 127, 127, 0.14);
++    }
++
++    .acct-qm-foot-btn.is-primary {
++      background: rgba(59, 130, 246, 0.16);
++      border-color: rgba(59, 130, 246, 0.36);
++      color: var(--ag-text-primary);
++    }
++
++    .acct-qm-foot-btn.is-primary:hover {
++      background: rgba(59, 130, 246, 0.24);
++    }
++
+     :host([data-theme="light"]) #overflow-cli-btn .cli-icon,
+     :host([data-panel-tone="light"]) #overflow-cli-btn .cli-icon {
+       color: #E11D74;
+diff --git a/src/renderer/template.html b/src/renderer/template.html
+index 8eed02c..1c7e404 100644
+--- a/src/renderer/template.html
++++ b/src/renderer/template.html
+@@ -76,6 +76,13 @@
+   <span id="cli-label">CLI</span>
+ </button>
+ 
++<!-- 顶部基本单元 4b: 一键快捷切号 -->
++<button id="badge-account" class="ag-unit" type="button" aria-label="快捷切换账号"
++  aria-expanded="false" title="快捷切换账号（保留当前会话）">
++  <span class="acct-quick-icon" aria-hidden="true">⇄</span>
++  <span id="badge-account-label">切号</span>
++</button>
++
+ <!-- 顶部基本单元 5: 窄屏溢出菜单按钮 -->
+ <button id="badge-overflow" class="ag-unit" type="button" aria-label="更多统计指标" data-i18n-aria="badge.overflow.aria"
+   aria-expanded="false">
+@@ -161,6 +168,23 @@
+   </button>
+ </div>
+ 
++<!-- 右上角快捷切号下拉菜单 -->
++<div id="account-quick-menu" hidden role="menu" aria-label="快捷切换账号">
++  <div class="acct-qm-head">
++    <span class="acct-qm-title">快捷切号</span>
++    <div class="acct-qm-head-actions">
++      <button id="acct-qm-refresh" class="acct-qm-mini-btn" type="button" title="刷新全部账号剩余额度">刷新</button>
++      <button id="acct-qm-manage" class="acct-qm-mini-btn" type="button" title="打开完整账号管理与自动切号规则">管理</button>
++    </div>
++  </div>
++  <div id="acct-qm-feedback" class="acct-qm-feedback" hidden></div>
++  <div id="acct-qm-list" class="acct-qm-list"></div>
++  <div class="acct-qm-foot">
++    <button id="acct-qm-import" class="acct-qm-foot-btn" type="button">导入当前</button>
++    <button id="acct-qm-add" class="acct-qm-foot-btn is-primary" type="button">+ 添加账号</button>
++  </div>
++</div>
++
+ <!-- 上下文悬浮进度圆环球（悬浮圆环模式专用，可自由拖拽并点击展开 360° 六瓣径向菜单） -->
+ <button id="ctx-radial-orb" class="ctx-radial-orb" type="button" hidden aria-label="上下文悬浮圆环与快捷径向菜单"
+   data-i18n-aria="radial.orb.aria" title="点击展开或收起径向菜单 · 拖动调位 · 右键隐藏" data-i18n-title="radial.orb.title"

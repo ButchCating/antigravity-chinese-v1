@@ -135,10 +135,25 @@ if [[ "$INSTALL_METER" -eq 1 ]]; then
   METER_DIR="$WORK_DIR/antigravity-context-viewer"
   if [[ -d "$METER_DIR/.git" ]]; then
     info "更新本地 antigravity-context-viewer..."
+    git -C "$METER_DIR" checkout -- src/renderer/ meter-renderer.js 2>/dev/null || true
     git -C "$METER_DIR" pull --ff-only || warn "git pull 跳过，继续使用当前本地版本"
   else
     info "拉取 antigravity-context-viewer（浅克隆）..."
     git clone --depth 1 "$METER_REPO_URL" "$METER_DIR"
+  fi
+
+  TOPBAR_PATCH="$SCRIPT_DIR/patches/topbar-account-switcher.patch"
+  if [[ -f "$TOPBAR_PATCH" ]]; then
+    if ! grep -q 'id="badge-account"' "$METER_DIR/src/renderer/template.html" 2>/dev/null; then
+      info "注入右上角一键快捷切号按钮补丁..."
+      if git -C "$METER_DIR" apply --check "$TOPBAR_PATCH" 2>/dev/null; then
+        git -C "$METER_DIR" apply "$TOPBAR_PATCH"
+        (cd "$METER_DIR" && "$NODE_BIN" scripts/build-renderer.js)
+        ok "右上角快捷切号渲染层构建完成"
+      else
+        warn "右上角快捷切号补丁与当前上游版本存在偏移，已跳过该补丁（仍可在仪表盘内切换账号）。"
+      fi
+    fi
   fi
 
   info "关闭看板自带旧版客户端汉化（避免与 v$APP_VERSION 汉化冲突）..."
