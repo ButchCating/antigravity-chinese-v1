@@ -1,5 +1,5 @@
 diff --git a/src/renderer/main.js b/src/renderer/main.js
-index 2cf9d19..1470865 100644
+index 2cf9d19..21ac265 100644
 --- a/src/renderer/main.js
 +++ b/src/renderer/main.js
 @@ -30399,6 +30399,9 @@ speedPkSelection = speedPkSelection.filter(v => v !== id);
@@ -12,7 +12,7 @@ index 2cf9d19..1470865 100644
      syncHostSettingsUi();
    }
  
-@@ -30663,6 +30666,180 @@ speedPkSelection = speedPkSelection.filter(v => v !== id);
+@@ -30663,6 +30666,265 @@ speedPkSelection = speedPkSelection.filter(v => v !== id);
    el('btn-quota-open-accounts-settings')?.addEventListener('click', () => openPluginAccountsTab());
    el('btn-quota-entry-refresh-accts')?.addEventListener('click', () => void refreshAccountsOverview({ silent: false, refreshAllRemote: true }));
    el('btn-keepalive-stop')?.addEventListener('click', () => void performAccountAction('stop_keepalive', { reason: 'manual_button' }));
@@ -85,6 +85,23 @@ index 2cf9d19..1470865 100644
 +      fbEl.className = `acct-qm-feedback${tone === 'error' ? ' is-error' : (tone === 'success' ? ' is-success' : '')}`;
 +    }
 +
++    const autoCfg = ov.autoSwitch || {};
++    const autoOn = Boolean(autoCfg.enabled);
++    const presetRow = el('acct-qm-preset-row');
++    const presetText = el('acct-qm-preset-text');
++    const presetBtn = el('acct-qm-preset-btn');
++    if (presetRow) presetRow.classList.toggle('is-on', autoOn);
++    if (presetText) {
++      const th = Number.isFinite(Number(autoCfg.thresholdPct)) ? Number(autoCfg.thresholdPct) : 10;
++      presetText.textContent = autoOn
++        ? `自动切号已开 · <${th}% 切最高额度`
++        : `预设自动切号 · <10% 切最高额度`;
++    }
++    if (presetBtn) {
++      presetBtn.disabled = accountsUiState.busy;
++      presetBtn.textContent = autoOn ? '停用' : '一键启用';
++    }
++
 +    const listEl = el('acct-qm-list');
 +    if (!listEl) return;
 +    listEl.replaceChildren();
@@ -96,10 +113,32 @@ index 2cf9d19..1470865 100644
 +      return;
 +    }
 +
-+    for (const acc of accts) {
++    // 推荐逻辑：当前账号置顶；备选账号按「可用优先 → 剩余额度最高 → 最新添加/最近更新」排序，首位标为「★ 推荐」
++    const getAccountFreshnessMs = (a) => {
++      const vals = [a?.addedAtMs, a?.createdAtMs, a?.updatedAtMs, a?.lastSwitchedAtMs, a?.quotaSnapshot?.fetchedAtMs]
++        .map(v => Number(v))
++        .filter(n => Number.isFinite(n) && n > 0);
++      return vals.length ? Math.max(...vals) : 0;
++    };
++    const isSwitchable = (a) => Boolean(a && !a.isActive && a.hasRefreshToken && !a.authInvalid);
++    const orderedAccts = [...accts].sort((a, b) => {
++      if (Boolean(a.isActive) !== Boolean(b.isActive)) return a.isActive ? -1 : 1;
++      if (isSwitchable(a) !== isSwitchable(b)) return isSwitchable(a) ? -1 : 1;
++      const pa = resolveAccountPrimaryQuotaPct(a);
++      const pb = resolveAccountPrimaryQuotaPct(b);
++      const qa = pa === null ? -1 : pa;
++      const qb = pb === null ? -1 : pb;
++      if (qa !== qb) return qb - qa;
++      return getAccountFreshnessMs(b) - getAccountFreshnessMs(a);
++    });
++    const recommendedAcc = orderedAccts.find(isSwitchable) || null;
++    const recommendedEmail = recommendedAcc ? recommendedAcc.email : null;
++
++    for (const acc of orderedAccts) {
++      const isRecommended = Boolean(recommendedEmail && acc.email === recommendedEmail);
 +      const item = document.createElement('button');
 +      item.type = 'button';
-+      item.className = `acct-qm-item${acc.isActive ? ' is-active' : ''}`;
++      item.className = `acct-qm-item${acc.isActive ? ' is-active' : ''}${isRecommended ? ' is-recommended' : ''}`;
 +      item.disabled = Boolean(acc.isActive) || accountsUiState.busy || !acc.hasRefreshToken || Boolean(acc.authInvalid);
 +
 +      const mainCol = document.createElement('div');
@@ -108,12 +147,20 @@ index 2cf9d19..1470865 100644
 +      emailEl.className = 'acct-qm-email';
 +      emailEl.textContent = acc.email || acc.maskedEmail || '未知账号';
 +      emailEl.title = acc.email || '';
++      if (isRecommended) {
++        const recBadge = document.createElement('span');
++        recBadge.className = 'acct-qm-rec-badge';
++        recBadge.textContent = '★ 推荐';
++        emailEl.appendChild(recBadge);
++      }
 +      const subEl = document.createElement('div');
 +      subEl.className = 'acct-qm-sub';
 +      if (acc.authInvalid) {
 +        subEl.textContent = '授权已失效，请重新添加';
 +      } else if (!acc.hasRefreshToken) {
 +        subEl.textContent = '缺少凭据，请重新登录添加';
++      } else if (isRecommended) {
++        subEl.textContent = '额度充裕 / 最新可用 · 点击立即切换';
 +      } else {
 +        subEl.textContent = acc.tierName || acc.tierId || (acc.isActive ? '当前使用中' : '点击切换并保留会话');
 +      }
@@ -174,6 +221,44 @@ index 2cf9d19..1470865 100644
 +  });
 +  el('acct-qm-import')?.addEventListener('click', () => void performAccountAction('import_current'));
 +  el('acct-qm-add')?.addEventListener('click', () => void performAccountAction('oauth_login'));
++  el('acct-qm-preset-btn')?.addEventListener('click', async () => {
++    const ov = accountsUiState.overview || { accounts: [], autoSwitch: {} };
++    const curCfg = ov.autoSwitch || {};
++    const nextEnabled = !Boolean(curCfg.enabled);
++    if (nextEnabled) {
++      const accts = Array.isArray(ov.accounts) ? ov.accounts : [];
++      const validCandidates = accts
++        .filter(a => a && a.email && a.hasRefreshToken && !a.authInvalid)
++        .map(a => a.email);
++      if (validCandidates.length < 2) {
++        accountsUiState.feedback = '请先保存至少 2 个有效账号（点下方「导入当前」和「+ 添加账号」），再一键启用自动切号。';
++        accountsUiState.feedbackTone = 'error';
++        renderTopbarAccountQuickMenu(ov, accountsUiState.feedback, 'error');
++        return;
++      }
++      await performAccountAction('update_auto_switch', {
++        config: {
++          enabled: true,
++          metricMode: 'remaining_pct',
++          poolKey: curCfg.poolKey || 'shared_gemini_main',
++          windowKey: curCfg.windowKey || '5h',
++          thresholdPct: Number.isFinite(Number(curCfg.thresholdPct)) && Number(curCfg.thresholdPct) >= 1 ? Number(curCfg.thresholdPct) : 10,
++          debounceSec: 15,
++          cooldownSec: 180,
++          waitUntilIdle: true,
++          strategy: 'highest_quota',
++          candidates: validCandidates
++        }
++      });
++    } else {
++      await performAccountAction('update_auto_switch', {
++        config: {
++          ...curCfg,
++          enabled: false
++        }
++      });
++    }
++  });
 +  document.addEventListener('click', (e) => {
 +    if (!topbarAccountMenuOpen) return;
 +    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
@@ -194,10 +279,10 @@ index 2cf9d19..1470865 100644
      const chk = el('chk-auto-switch-enabled');
      const ov = accountsUiState.overview || { autoSwitch: {} };
 diff --git a/src/renderer/styles.css b/src/renderer/styles.css
-index b76a4e7..906cf6c 100644
+index b76a4e7..9be836a 100644
 --- a/src/renderer/styles.css
 +++ b/src/renderer/styles.css
-@@ -1265,6 +1265,288 @@
+@@ -1265,6 +1265,388 @@
        color: #FF2E88;
      }
  
@@ -326,6 +411,106 @@ index b76a4e7..906cf6c 100644
 +    .acct-qm-feedback.is-error {
 +      background: rgba(239, 68, 68, 0.14);
 +      color: #ef4444;
++    }
++
++    .acct-qm-preset-row {
++      display: flex;
++      align-items: center;
++      justify-content: space-between;
++      gap: 6px;
++      padding: 6px 8px;
++      margin-bottom: 6px;
++      border-radius: 8px;
++      background: rgba(59, 130, 246, 0.08);
++      border: 1px solid rgba(59, 130, 246, 0.2);
++    }
++
++    .acct-qm-preset-row.is-on {
++      background: rgba(34, 197, 94, 0.1);
++      border-color: rgba(34, 197, 94, 0.28);
++    }
++
++    .acct-qm-preset-info {
++      display: flex;
++      align-items: center;
++      gap: 6px;
++      min-width: 0;
++      flex: 1;
++    }
++
++    .acct-qm-preset-dot {
++      width: 7px;
++      height: 7px;
++      border-radius: 999px;
++      background: rgba(127, 127, 127, 0.55);
++      flex-shrink: 0;
++    }
++
++    .acct-qm-preset-row.is-on .acct-qm-preset-dot {
++      background: #22c55e;
++      box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18);
++    }
++
++    .acct-qm-preset-text {
++      font-size: 11px;
++      font-weight: 600;
++      color: var(--ag-text-primary);
++      overflow: hidden;
++      text-overflow: ellipsis;
++      white-space: nowrap;
++    }
++
++    .acct-qm-preset-btn {
++      border: 1px solid rgba(59, 130, 246, 0.38);
++      background: rgba(59, 130, 246, 0.14);
++      color: var(--ag-text-primary);
++      border-radius: 6px;
++      padding: 2px 8px;
++      font-size: 10.5px;
++      font-weight: 600;
++      cursor: pointer;
++      flex-shrink: 0;
++      transition: background-color 0.12s ease;
++    }
++
++    .acct-qm-preset-btn:hover:not(:disabled) {
++      background: rgba(59, 130, 246, 0.24);
++    }
++
++    .acct-qm-preset-row.is-on .acct-qm-preset-btn {
++      border-color: rgba(127, 127, 127, 0.3);
++      background: transparent;
++      color: var(--ag-text-secondary);
++    }
++
++    .acct-qm-preset-btn:disabled {
++      opacity: 0.5;
++      cursor: not-allowed;
++    }
++
++    .acct-qm-item.is-recommended {
++      background: linear-gradient(135deg, rgba(245, 158, 11, 0.14), rgba(59, 130, 246, 0.1));
++      border-color: rgba(245, 158, 11, 0.45);
++      box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.14);
++    }
++
++    .acct-qm-item.is-recommended:hover:not(:disabled) {
++      background: linear-gradient(135deg, rgba(245, 158, 11, 0.22), rgba(59, 130, 246, 0.16));
++      border-color: rgba(245, 158, 11, 0.7);
++    }
++
++    .acct-qm-rec-badge {
++      display: inline-flex;
++      align-items: center;
++      font-size: 9.5px;
++      font-weight: 700;
++      padding: 1px 5px;
++      border-radius: 999px;
++      background: rgba(245, 158, 11, 0.22);
++      color: #f59e0b;
++      margin-left: 5px;
++      vertical-align: middle;
++      flex-shrink: 0;
 +    }
 +
 +    .acct-qm-list {
@@ -487,7 +672,7 @@ index b76a4e7..906cf6c 100644
      :host([data-panel-tone="light"]) #overflow-cli-btn .cli-icon {
        color: #E11D74;
 diff --git a/src/renderer/template.html b/src/renderer/template.html
-index 8eed02c..1c7e404 100644
+index 8eed02c..321e54b 100644
 --- a/src/renderer/template.html
 +++ b/src/renderer/template.html
 @@ -76,6 +76,13 @@
@@ -504,7 +689,7 @@ index 8eed02c..1c7e404 100644
  <!-- 顶部基本单元 5: 窄屏溢出菜单按钮 -->
  <button id="badge-overflow" class="ag-unit" type="button" aria-label="更多统计指标" data-i18n-aria="badge.overflow.aria"
    aria-expanded="false">
-@@ -161,6 +168,23 @@
+@@ -161,6 +168,30 @@
    </button>
  </div>
  
@@ -518,6 +703,13 @@ index 8eed02c..1c7e404 100644
 +    </div>
 +  </div>
 +  <div id="acct-qm-feedback" class="acct-qm-feedback" hidden></div>
++  <div id="acct-qm-preset-row" class="acct-qm-preset-row">
++    <div class="acct-qm-preset-info">
++      <span id="acct-qm-preset-dot" class="acct-qm-preset-dot" aria-hidden="true"></span>
++      <span id="acct-qm-preset-text" class="acct-qm-preset-text">自动切号：&lt;10% 切最高额度</span>
++    </div>
++    <button id="acct-qm-preset-btn" class="acct-qm-preset-btn" type="button">一键启用</button>
++  </div>
 +  <div id="acct-qm-list" class="acct-qm-list"></div>
 +  <div class="acct-qm-foot">
 +    <button id="acct-qm-import" class="acct-qm-foot-btn" type="button">导入当前</button>

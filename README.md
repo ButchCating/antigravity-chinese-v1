@@ -5,7 +5,7 @@ macOS 下 **Antigravity 客户端深度简体中文 + 右上角中文上下文/T
 整合了两个社区开源项目，自动处理版本匹配与防冲突配置：
 - **客户端界面汉化**：自动匹配本机 Antigravity 版本，拉取并校验 [Antigravity-Chinese-Localization](https://github.com/antigravity-cn-community/Antigravity-Chinese-Localization) 对应版本的预制汉化包；
 - **右上角上下文与额度仪表盘**：拉取 [antigravity-context-viewer](https://github.com/elviscjn-cjn/antigravity-context-viewer)，自动关闭其自带的旧版客户端汉化模块（避免两套汉化冲突），并将仪表盘自身面板语言永久设为 **简体中文 (`zh-CN`)**；
-- **右上角一键快捷切号**：通过内置补丁（`patches/topbar-account-switcher.patch`）直接在顶栏右侧新增 **`⇄ 切号`** 按钮与下拉菜单，支持查看各账号剩余额度、导入当前账号、添加备用账号、一键切换账号（自动同步 macOS Keychain / `state.vscdb` / CLI 凭据并保留本地全部会话）。
+- **右上角一键快捷切号**：通过内置补丁（`patches/topbar-account-switcher.patch`）直接在顶栏右侧新增 **`⇄ 切号`** 按钮与下拉菜单，支持查看各账号剩余额度、**自动高亮推荐额度最高/最新可用的备用 AI 账号（`★ 推荐`）**、**一键启用预设自动切号规则（剩余 `<10%` 且生成空闲时自动切往最高额度账号）**、导入当前账号、添加备用账号与一键切号（自动同步 macOS Keychain / `state.vscdb` / CLI 凭据并保留本地全部会话）。
 
 安装完成后**无需后台守护进程、无需额外启动器**，以后每次直接打开原版 Antigravity 就是完整的简体中文 + 右上角中文仪表盘。
 
