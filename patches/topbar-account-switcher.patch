@@ -1,8 +1,194 @@
 diff --git a/meter-accounts.js b/meter-accounts.js
-index 9e7653a..6cc1730 100644
+index 9e7653a..8e75981 100644
 --- a/meter-accounts.js
 +++ b/meter-accounts.js
-@@ -2222,11 +2222,17 @@ function createAccountsManager(options = {}) {
+@@ -22,6 +22,7 @@ const {
+   requestWithProxyTunnel,
+   sanitizeDiagnosticErrorText,
+   detectProxyConfig,
++  normalizeProxyUrl,
+   redactProxyUrl
+ } = require('./meter-proxy');
+ 
+@@ -1228,6 +1229,161 @@ function createDefaultSystemCredentialStore(dirs = {}) {
+ // Google OAuth2 与 CloudCode 配额查询客户端
+ // =========================================================================
+ 
++let cachedSmartProxyRoute = null; // { kind: 'proxy'|'direct', proxyUrl?: string, atMs: number }
++let cachedMacSystemProxies = null; // { urls: string[], atMs: number }
++
++function readEnvProxyCandidates(envObj = process.env) {
++  const out = [];
++  const keys = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy'];
++  for (const k of keys) {
++    const raw = envObj && typeof envObj[k] === 'string' ? envObj[k].trim() : '';
++    if (!raw) continue;
++    const norm = normalizeProxyUrl(raw);
++    if (norm && !out.includes(norm)) out.push(norm);
++  }
++  return out;
++}
++
++function readMacSystemProxyCandidates() {
++  if (process.platform !== 'darwin') return [];
++  const now = Date.now();
++  if (cachedMacSystemProxies && now - cachedMacSystemProxies.atMs < 30000) {
++    return cachedMacSystemProxies.urls;
++  }
++  const urls = [];
++  try {
++    const raw = execFileSync('scutil', ['--proxy'], { encoding: 'utf8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'] });
++    const getVal = (key) => {
++      const m = raw.match(new RegExp(`\\b${key}\\s*:\\s*([^\\n]+)`));
++      return m ? m[1].trim() : '';
++    };
++    if (getVal('HTTPSEnable') === '1' && getVal('HTTPSProxy') && getVal('HTTPSPort')) {
++      const u = normalizeProxyUrl(`http://${getVal('HTTPSProxy')}:${getVal('HTTPSPort')}`);
++      if (u && !urls.includes(u)) urls.push(u);
++    }
++    if (getVal('HTTPEnable') === '1' && getVal('HTTPProxy') && getVal('HTTPPort')) {
++      const u = normalizeProxyUrl(`http://${getVal('HTTPProxy')}:${getVal('HTTPPort')}`);
++      if (u && !urls.includes(u)) urls.push(u);
++    }
++    if (getVal('SOCKSEnable') === '1' && getVal('SOCKSProxy') && getVal('SOCKSPort')) {
++      const u = normalizeProxyUrl(`socks5://${getVal('SOCKSProxy')}:${getVal('SOCKSPort')}`);
++      if (u && !urls.includes(u)) urls.push(u);
++    }
++  } catch { }
++  cachedMacSystemProxies = { urls, atMs: now };
++  return urls;
++}
++
++function probeLocalListeningProxyUrls(timeoutMs = 200) {
++  const net = require('net');
++  const commonPorts = [
++    { port: 10809, schemes: ['http'] },
++    { port: 7890, schemes: ['http', 'socks5'] },
++    { port: 7897, schemes: ['http', 'socks5'] },
++    { port: 7891, schemes: ['socks5', 'http'] },
++    { port: 1087, schemes: ['http'] },
++    { port: 10808, schemes: ['socks5', 'http'] },
++    { port: 6152, schemes: ['http'] },
++    { port: 2080, schemes: ['http', 'socks5'] },
++    { port: 1080, schemes: ['socks5', 'http'] },
++    { port: 8080, schemes: ['http'] }
++  ];
++  return Promise.all(commonPorts.map(({ port, schemes }) => new Promise((resolve) => {
++    let done = false;
++    const sock = net.createConnection({ host: '127.0.0.1', port });
++    const finish = (ok) => {
++      if (done) return;
++      done = true;
++      try { sock.destroy(); } catch { }
++      resolve(ok ? schemes.map(s => `${s}://127.0.0.1:${port}`) : []);
++    };
++    sock.setTimeout(timeoutMs, () => finish(false));
++    sock.once('connect', () => finish(true));
++    sock.once('error', () => finish(false));
++  }))).then(groups => groups.flat());
++}
++
++async function fetchJsonWithProxySmart(urlStr, opts, timeoutMs, stage, proxyConfigOptions) {
++  const routes = [];
++  const seen = new Set();
++  const pushRoute = (route) => {
++    const key = route.kind === 'direct' ? 'direct' : `proxy:${route.proxyUrl}`;
++    if (seen.has(key)) return;
++    seen.add(key);
++    routes.push(route);
++  };
++
++  if (cachedSmartProxyRoute && Date.now() - cachedSmartProxyRoute.atMs < 5 * 60 * 1000) {
++    pushRoute(cachedSmartProxyRoute);
++  }
++
++  try {
++    const pluginCfg = detectProxyConfig(proxyConfigOptions || {});
++    if (pluginCfg?.enabled && pluginCfg.httpProxy) {
++      pushRoute({ kind: 'proxy', proxyUrl: pluginCfg.httpProxy });
++    }
++  } catch { }
++
++  for (const u of readEnvProxyCandidates(process.env)) {
++    pushRoute({ kind: 'proxy', proxyUrl: u });
++  }
++
++  for (const u of readMacSystemProxyCandidates()) {
++    pushRoute({ kind: 'proxy', proxyUrl: u });
++  }
++
++  pushRoute({ kind: 'direct' });
++
++  let lastErr = null;
++  const tryRoute = async (route, perAttemptTimeoutMs) => {
++    const reqOpts = {
++      method: opts.method || 'GET',
++      headers: opts.headers || {},
++      body: opts.body,
++      timeoutMs: perAttemptTimeoutMs,
++      stage,
++      proxyConfigOptions
++    };
++    if (route.kind === 'direct') {
++      reqOpts.useProxy = false;
++    } else {
++      reqOpts.proxyUrl = route.proxyUrl;
++    }
++    const res = await requestWithProxyTunnel(urlStr, reqOpts);
++    cachedSmartProxyRoute = { ...route, atMs: Date.now() };
++    return res;
++  };
++
++  for (let i = 0; i < routes.length; i++) {
++    const route = routes[i];
++    const attemptTimeout = routes.length > 1 ? Math.min(timeoutMs, 8000) : timeoutMs;
++    try {
++      return await tryRoute(route, attemptTimeout);
++    } catch (e) {
++      lastErr = e;
++      if (cachedSmartProxyRoute && cachedSmartProxyRoute.kind === route.kind && cachedSmartProxyRoute.proxyUrl === route.proxyUrl) {
++        cachedSmartProxyRoute = null;
++      }
++    }
++  }
++
++  try {
++    const probedUrls = await probeLocalListeningProxyUrls(200);
++    for (const u of probedUrls) {
++      const key = `proxy:${u}`;
++      if (seen.has(key)) continue;
++      seen.add(key);
++      try {
++        return await tryRoute({ kind: 'proxy', proxyUrl: u }, Math.min(timeoutMs, 8000));
++      } catch (e) {
++        lastErr = e;
++      }
++    }
++  } catch { }
++
++  throw lastErr;
++}
++
+ /**
+  * 统一通过显式代理隧道（HTTP CONNECT / SOCKS5）或本机直连执行远端 HTTP/HTTPS JSON 请求，
+  * 彻底绕开 Electron/Node 在进程启动后才设置 NODE_USE_ENV_PROXY=1 被 undici 忽略的问题。
+@@ -1292,14 +1448,7 @@ async function fetchJsonWithProxy(urlStr, opts = {}, customFetch = null, proxyCo
+     }
+   }
+ 
+-  return await requestWithProxyTunnel(urlStr, {
+-    method: opts.method || 'GET',
+-    headers: opts.headers || {},
+-    body: opts.body,
+-    timeoutMs,
+-    stage,
+-    proxyConfigOptions
+-  });
++  return await fetchJsonWithProxySmart(urlStr, opts, timeoutMs, stage, proxyConfigOptions);
+ }
+ 
+ function attachStageErrorMeta(err, stage, targetHost, httpStatus, diagnostics) {
+@@ -2222,11 +2371,17 @@ function createAccountsManager(options = {}) {
      /**
       * 启动 OAuth2 本地回环授权流程并添加账号（分阶段报错与脱敏记录；凭据持久化成功后不随初始配额失败回滚）
       */
@@ -20,7 +206,7 @@ index 9e7653a..6cc1730 100644
  
        const logFailAndReturn = (stage, err, extraDiag = {}) => {
          const diag = err?.diagnostics || {};
-@@ -2267,10 +2273,21 @@ function createAccountsManager(options = {}) {
+@@ -2267,10 +2422,21 @@ function createAccountsManager(options = {}) {
            const timer = setTimeout(() => {
              if (settled) return;
              settled = true;
@@ -42,7 +228,7 @@ index 9e7653a..6cc1730 100644
            const handleReq = (req, res) => {
              try {
                const reqUrl = new URL(req.url || '/', `http://127.0.0.1:${boundPort}`);
-@@ -2298,6 +2315,7 @@ function createAccountsManager(options = {}) {
+@@ -2298,6 +2464,7 @@ function createAccountsManager(options = {}) {
                  res.end('<html><body><h3>✅ 授权回调已接收，正在返回 Antigravity Context Meter…</h3><script>setTimeout(()=>window.close(),1500)</script></body></html>');
                  if (!settled) {
                    settled = true;
@@ -50,7 +236,7 @@ index 9e7653a..6cc1730 100644
                    clearTimeout(timer);
                    try { server?.close(); } catch { }
                    resolve(codeParam);
-@@ -2381,6 +2399,10 @@ function createAccountsManager(options = {}) {
+@@ -2381,6 +2548,10 @@ function createAccountsManager(options = {}) {
          return logFailAndReturn(e?.stage || curStage, e, { targetHost: '127.0.0.1', proxySource: 'loopback_direct' });
        }
  
