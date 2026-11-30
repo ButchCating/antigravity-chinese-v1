@@ -248,7 +248,7 @@ index 9e7653a..8e75981 100644
        const loginOAuthCfg = resolveAntigravityOAuthConfig(oauthResolveOpts);
        let tokData;
 diff --git a/src/renderer/main.js b/src/renderer/main.js
-index 2cf9d19..f8fcebf 100644
+index 2cf9d19..ccad515 100644
 --- a/src/renderer/main.js
 +++ b/src/renderer/main.js
 @@ -30399,6 +30399,9 @@ speedPkSelection = speedPkSelection.filter(v => v !== id);
@@ -309,7 +309,7 @@ index 2cf9d19..f8fcebf 100644
      }
    }
  
-@@ -30663,6 +30677,271 @@ speedPkSelection = speedPkSelection.filter(v => v !== id);
+@@ -30663,6 +30677,331 @@ speedPkSelection = speedPkSelection.filter(v => v !== id);
    el('btn-quota-open-accounts-settings')?.addEventListener('click', () => openPluginAccountsTab());
    el('btn-quota-entry-refresh-accts')?.addEventListener('click', () => void refreshAccountsOverview({ silent: false, refreshAllRemote: true }));
    el('btn-keepalive-stop')?.addEventListener('click', () => void performAccountAction('stop_keepalive', { reason: 'manual_button' }));
@@ -337,21 +337,66 @@ index 2cf9d19..f8fcebf 100644
 +    menu.style.right = `${rightPx}px`;
 +  }
 +
-+  function resolveAccountPrimaryQuotaPct(acc) {
++  function resolveAccountQuotaSummary(acc) {
 +    const pools = Array.isArray(acc?.quotaSnapshot?.pools) ? acc.quotaSnapshot.pools : [];
-+    let best = null;
++    const toPct = (v) => {
++      if (v === null || v === undefined || !Number.isFinite(Number(v))) return null;
++      return Math.max(0, Math.min(100, Number(v) * 100));
++    };
++    const fmtPct = (p) => {
++      if (p === null) return null;
++      if (p > 0 && p < 1) return `${p.toFixed(1)}%`;
++      return `${Math.round(p)}%`;
++    };
++
++    let minEffective = null;
++    let min5h = null;
++    let min7d = null;
++    let bottleneckWindow = null;
++
 +    for (const p of pools) {
 +      if (!p || p.noPermission) continue;
 +      if (p.poolKey !== 'shared_gemini_main' && p.poolKey !== 'shared_3p_pool' && p.poolKey !== 'shared_gemini_argon') continue;
++
 +      const buckets = Array.isArray(p.buckets) ? p.buckets.filter(Boolean) : [];
-+      const b5h = buckets.find(b => b.windowKey === '5h' || b.windowShort === '5h') || buckets[0] || p;
-+      const frac = b5h?.remainingFraction;
-+      if (frac !== null && frac !== undefined && Number.isFinite(Number(frac))) {
-+        const pct = Math.max(0, Math.min(100, Math.round(Number(frac) * 100)));
-+        if (best === null || pct < best) best = pct;
++      const b5h = buckets.find(b => b.windowKey === '5h' || b.windowShort === '5h') || null;
++      const b7d = buckets.find(b => b.windowKey === 'weekly' || b.windowShort === '7d') || null;
++
++      const p5h = toPct(b5h?.remainingFraction);
++      const p7d = toPct(b7d?.remainingFraction);
++      const pPool = toPct(p.remainingFraction);
++
++      if (p5h !== null && (min5h === null || p5h < min5h)) min5h = p5h;
++      if (p7d !== null && (min7d === null || p7d < min7d)) min7d = p7d;
++
++      // 真实有效剩余额度 = min(5h, weekly, pool.remainingFraction)，任何一项耗尽都会卡住请求
++      const candidates = [
++        p7d !== null ? { val: p7d, win: '7d' } : null,
++        p5h !== null ? { val: p5h, win: '5h' } : null,
++        pPool !== null ? { val: pPool, win: 'pool' } : null
++      ].filter(Boolean);
++
++      for (const c of candidates) {
++        if (minEffective === null || c.val < minEffective) {
++          minEffective = c.val;
++          bottleneckWindow = c.win;
++        }
 +      }
 +    }
-+    return best;
++
++    return {
++      effectivePct: minEffective,
++      effectiveText: fmtPct(minEffective),
++      pct5h: min5h,
++      text5h: fmtPct(min5h),
++      pct7d: min7d,
++      text7d: fmtPct(min7d),
++      bottleneckWindow
++    };
++  }
++
++  function resolveAccountPrimaryQuotaPct(acc) {
++    return resolveAccountQuotaSummary(acc).effectivePct;
 +  }
 +
 +  function renderTopbarAccountQuickMenu(ovOverride = null, feedbackText = '', feedbackTone = 'info') {
@@ -434,10 +479,15 @@ index 2cf9d19..f8fcebf 100644
 +      if (qa !== qb) return qb - qa;
 +      return getAccountFreshnessMs(b) - getAccountFreshnessMs(a);
 +    });
-+    const recommendedAcc = orderedAccts.find(isSwitchable) || null;
++    const recommendedAcc = orderedAccts.find(a => {
++      if (!isSwitchable(a)) return false;
++      const eff = resolveAccountPrimaryQuotaPct(a);
++      return eff === null || eff >= 5;
++    }) || null;
 +    const recommendedEmail = recommendedAcc ? recommendedAcc.email : null;
 +
 +    for (const acc of orderedAccts) {
++      const qInfo = resolveAccountQuotaSummary(acc);
 +      const isRecommended = Boolean(recommendedEmail && acc.email === recommendedEmail);
 +      const item = document.createElement('button');
 +      item.type = 'button';
@@ -458,10 +508,17 @@ index 2cf9d19..f8fcebf 100644
 +      }
 +      const subEl = document.createElement('div');
 +      subEl.className = 'acct-qm-sub';
++      const dualQuotaText = (qInfo.text5h && qInfo.text7d)
++        ? `5h ${qInfo.text5h} · 周 ${qInfo.text7d}`
++        : (qInfo.text7d ? `周 ${qInfo.text7d}` : (qInfo.text5h ? `5h ${qInfo.text5h}` : ''));
 +      if (acc.authInvalid) {
 +        subEl.textContent = '授权已失效，请重新添加';
 +      } else if (!acc.hasRefreshToken) {
 +        subEl.textContent = '缺少凭据，请重新登录添加';
++      } else if (qInfo.pct7d !== null && qInfo.pct7d < 5) {
++        subEl.textContent = `周额度已耗尽 (${dualQuotaText || qInfo.effectiveText})`;
++      } else if (dualQuotaText) {
++        subEl.textContent = isRecommended ? `${dualQuotaText} · 推荐切入` : dualQuotaText;
 +      } else if (isRecommended) {
 +        subEl.textContent = '额度充裕 / 最新可用 · 点击立即切换';
 +      } else {
@@ -472,11 +529,12 @@ index 2cf9d19..f8fcebf 100644
 +
 +      const rightCol = document.createElement('div');
 +      rightCol.className = 'acct-qm-right';
-+      const pct = resolveAccountPrimaryQuotaPct(acc);
++      const pct = qInfo.effectivePct;
 +      if (pct !== null) {
 +        const qBadge = document.createElement('span');
 +        qBadge.className = `acct-qm-quota${pct >= 50 ? ' is-good' : (pct >= 20 ? ' is-warn' : ' is-low')}`;
-+        qBadge.textContent = `${pct}%`;
++        qBadge.textContent = qInfo.effectiveText;
++        if (dualQuotaText) qBadge.title = dualQuotaText;
 +        rightCol.appendChild(qBadge);
 +      }
 +      if (acc.isActive) {
@@ -514,7 +572,9 @@ index 2cf9d19..f8fcebf 100644
 +      if (typeof hideOverflowMenu === 'function') hideOverflowMenu();
 +      renderTopbarAccountQuickMenu();
 +      positionTopbarAccountMenu();
-+      void refreshAccountsOverview({ silent: true });
++      const existingAccts = Array.isArray(accountsUiState.overview?.accounts) ? accountsUiState.overview.accounts : [];
++      const hasStaleQuota = existingAccts.some(a => a?.hasRefreshToken && !a?.authInvalid && (!a?.quotaSnapshot?.fetchedAtMs || (Date.now() - Number(a.quotaSnapshot.fetchedAtMs)) > 5 * 60 * 1000));
++      void refreshAccountsOverview({ silent: true, refreshAllRemote: hasStaleQuota });
 +    }
 +  });
 +  el('acct-qm-refresh')?.addEventListener('click', () => void refreshAccountsOverview({ silent: false, refreshAllRemote: true }));
