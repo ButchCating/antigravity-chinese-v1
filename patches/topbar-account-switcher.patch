@@ -248,7 +248,7 @@ index 9e7653a..8e75981 100644
        const loginOAuthCfg = resolveAntigravityOAuthConfig(oauthResolveOpts);
        let tokData;
 diff --git a/src/renderer/main.js b/src/renderer/main.js
-index 2cf9d19..ccad515 100644
+index 2cf9d19..2345420 100644
 --- a/src/renderer/main.js
 +++ b/src/renderer/main.js
 @@ -30399,6 +30399,9 @@ speedPkSelection = speedPkSelection.filter(v => v !== id);
@@ -309,7 +309,7 @@ index 2cf9d19..ccad515 100644
      }
    }
  
-@@ -30663,6 +30677,331 @@ speedPkSelection = speedPkSelection.filter(v => v !== id);
+@@ -30663,6 +30677,386 @@ speedPkSelection = speedPkSelection.filter(v => v !== id);
    el('btn-quota-open-accounts-settings')?.addEventListener('click', () => openPluginAccountsTab());
    el('btn-quota-entry-refresh-accts')?.addEventListener('click', () => void refreshAccountsOverview({ silent: false, refreshAllRemote: true }));
    el('btn-keepalive-stop')?.addEventListener('click', () => void performAccountAction('stop_keepalive', { reason: 'manual_button' }));
@@ -330,11 +330,41 @@ index 2cf9d19..ccad515 100644
 +    if (!menu || !trigger || menu.hidden) return;
 +    const rect = trigger.getBoundingClientRect();
 +    const vw = window.innerWidth || 1280;
-+    const menuW = Math.min(288, vw - 24);
++    const menuW = Math.min(332, vw - 24);
 +    const rightPx = Math.max(12, Math.min(vw - menuW - 12, Math.round(vw - rect.right)));
 +    const topPx = Math.max(32, Math.round(rect.bottom + 6));
 +    menu.style.top = `${topPx}px`;
 +    menu.style.right = `${rightPx}px`;
++  }
++
++  function formatResetLabelLive(bucket, nowMs = Date.now()) {
++    if (!bucket) return '';
++    const resetAtMs = Number(bucket.resetAtMs);
++    let timeText = bucket.resetTimeText || '';
++    if (!timeText && Number.isFinite(resetAtMs) && resetAtMs > 0) {
++      const dt = new Date(resetAtMs);
++      const pad = (n) => String(n).padStart(2, '0');
++      timeText = `${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
++    }
++    let cdText = '';
++    if (Number.isFinite(resetAtMs) && resetAtMs > 0) {
++      const diffMs = resetAtMs - nowMs;
++      if (diffMs <= 0) {
++        cdText = '即将刷新';
++      } else {
++        const totalMin = Math.ceil(diffMs / 60000);
++        const days = Math.floor(totalMin / 1440);
++        const hours = Math.floor((totalMin % 1440) / 60);
++        const mins = totalMin % 60;
++        if (days > 0) cdText = hours > 0 ? `${days}天${hours}小时后` : `${days}天后`;
++        else if (hours > 0) cdText = mins > 0 ? `${hours}小时${mins}分后` : `${hours}小时后`;
++        else cdText = `${Math.max(1, mins)}分后`;
++      }
++    } else if (bucket.countdownText) {
++      cdText = `${bucket.countdownText}后`;
++    }
++    if (timeText && cdText) return `${timeText} (${cdText})`;
++    return timeText || cdText || '';
 +  }
 +
 +  function resolveAccountQuotaSummary(acc) {
@@ -352,6 +382,8 @@ index 2cf9d19..ccad515 100644
 +    let minEffective = null;
 +    let min5h = null;
 +    let min7d = null;
++    let bucket5h = null;
++    let bucket7d = null;
 +    let bottleneckWindow = null;
 +
 +    for (const p of pools) {
@@ -366,10 +398,15 @@ index 2cf9d19..ccad515 100644
 +      const p7d = toPct(b7d?.remainingFraction);
 +      const pPool = toPct(p.remainingFraction);
 +
-+      if (p5h !== null && (min5h === null || p5h < min5h)) min5h = p5h;
-+      if (p7d !== null && (min7d === null || p7d < min7d)) min7d = p7d;
++      if (p5h !== null && (min5h === null || p5h < min5h)) {
++        min5h = p5h;
++        bucket5h = b5h;
++      }
++      if (p7d !== null && (min7d === null || p7d < min7d)) {
++        min7d = p7d;
++        bucket7d = b7d;
++      }
 +
-+      // 真实有效剩余额度 = min(5h, weekly, pool.remainingFraction)，任何一项耗尽都会卡住请求
 +      const candidates = [
 +        p7d !== null ? { val: p7d, win: '7d' } : null,
 +        p5h !== null ? { val: p5h, win: '5h' } : null,
@@ -384,13 +421,16 @@ index 2cf9d19..ccad515 100644
 +      }
 +    }
 +
++    const nowMs = Date.now();
 +    return {
 +      effectivePct: minEffective,
 +      effectiveText: fmtPct(minEffective),
 +      pct5h: min5h,
 +      text5h: fmtPct(min5h),
++      reset5h: formatResetLabelLive(bucket5h, nowMs),
 +      pct7d: min7d,
 +      text7d: fmtPct(min7d),
++      reset7d: formatResetLabelLive(bucket7d, nowMs),
 +      bottleneckWindow
 +    };
 +  }
@@ -494,6 +534,9 @@ index 2cf9d19..ccad515 100644
 +      item.className = `acct-qm-item${acc.isActive ? ' is-active' : ''}${isRecommended ? ' is-recommended' : ''}`;
 +      item.disabled = Boolean(acc.isActive) || accountsUiState.busy || !acc.hasRefreshToken || Boolean(acc.authInvalid);
 +
++      const topRow = document.createElement('div');
++      topRow.className = 'acct-qm-item-top';
++
 +      const mainCol = document.createElement('div');
 +      mainCol.className = 'acct-qm-item-main';
 +      const emailEl = document.createElement('div');
@@ -506,37 +549,10 @@ index 2cf9d19..ccad515 100644
 +        recBadge.textContent = '★ 推荐';
 +        emailEl.appendChild(recBadge);
 +      }
-+      const subEl = document.createElement('div');
-+      subEl.className = 'acct-qm-sub';
-+      const dualQuotaText = (qInfo.text5h && qInfo.text7d)
-+        ? `5h ${qInfo.text5h} · 周 ${qInfo.text7d}`
-+        : (qInfo.text7d ? `周 ${qInfo.text7d}` : (qInfo.text5h ? `5h ${qInfo.text5h}` : ''));
-+      if (acc.authInvalid) {
-+        subEl.textContent = '授权已失效，请重新添加';
-+      } else if (!acc.hasRefreshToken) {
-+        subEl.textContent = '缺少凭据，请重新登录添加';
-+      } else if (qInfo.pct7d !== null && qInfo.pct7d < 5) {
-+        subEl.textContent = `周额度已耗尽 (${dualQuotaText || qInfo.effectiveText})`;
-+      } else if (dualQuotaText) {
-+        subEl.textContent = isRecommended ? `${dualQuotaText} · 推荐切入` : dualQuotaText;
-+      } else if (isRecommended) {
-+        subEl.textContent = '额度充裕 / 最新可用 · 点击立即切换';
-+      } else {
-+        subEl.textContent = acc.tierName || acc.tierId || (acc.isActive ? '当前使用中' : '点击切换并保留会话');
-+      }
 +      mainCol.appendChild(emailEl);
-+      mainCol.appendChild(subEl);
 +
 +      const rightCol = document.createElement('div');
 +      rightCol.className = 'acct-qm-right';
-+      const pct = qInfo.effectivePct;
-+      if (pct !== null) {
-+        const qBadge = document.createElement('span');
-+        qBadge.className = `acct-qm-quota${pct >= 50 ? ' is-good' : (pct >= 20 ? ' is-warn' : ' is-low')}`;
-+        qBadge.textContent = qInfo.effectiveText;
-+        if (dualQuotaText) qBadge.title = dualQuotaText;
-+        rightCol.appendChild(qBadge);
-+      }
 +      if (acc.isActive) {
 +        const tag = document.createElement('span');
 +        tag.className = 'acct-qm-tag';
@@ -549,8 +565,47 @@ index 2cf9d19..ccad515 100644
 +        rightCol.appendChild(go);
 +      }
 +
-+      item.appendChild(mainCol);
-+      item.appendChild(rightCol);
++      topRow.appendChild(mainCol);
++      topRow.appendChild(rightCol);
++      item.appendChild(topRow);
++
++      if (acc.authInvalid || !acc.hasRefreshToken) {
++        const subEl = document.createElement('div');
++        subEl.className = 'acct-qm-sub';
++        subEl.textContent = acc.authInvalid ? '授权已失效，请重新添加' : '缺少凭据，请重新登录添加';
++        item.appendChild(subEl);
++      } else if (qInfo.text5h || qInfo.text7d) {
++        const qBox = document.createElement('div');
++        qBox.className = 'acct-qm-quotas';
++        const makeQRow = (label, pctVal, pctTxt, resetTxt) => {
++          const row = document.createElement('div');
++          row.className = 'acct-qm-qrow';
++          const left = document.createElement('span');
++          left.className = 'acct-qm-qrow-left';
++          const lbl = document.createElement('span');
++          lbl.className = 'acct-qm-qlabel';
++          lbl.textContent = label;
++          const badge = document.createElement('span');
++          badge.className = `acct-qm-quota${pctVal >= 50 ? ' is-good' : (pctVal >= 20 ? ' is-warn' : ' is-low')}`;
++          badge.textContent = pctTxt;
++          left.appendChild(lbl);
++          left.appendChild(badge);
++          const rst = document.createElement('span');
++          rst.className = 'acct-qm-reset';
++          rst.textContent = resetTxt ? `刷新 ${resetTxt}` : '刷新时间未知';
++          row.appendChild(left);
++          row.appendChild(rst);
++          return row;
++        };
++        if (qInfo.text5h) qBox.appendChild(makeQRow('5h', qInfo.pct5h, qInfo.text5h, qInfo.reset5h));
++        if (qInfo.text7d) qBox.appendChild(makeQRow('周', qInfo.pct7d, qInfo.text7d, qInfo.reset7d));
++        item.appendChild(qBox);
++      } else {
++        const subEl = document.createElement('div');
++        subEl.className = 'acct-qm-sub';
++        subEl.textContent = acc.tierName || acc.tierId || (acc.isActive ? '当前使用中' : '点击切换并保留会话');
++        item.appendChild(subEl);
++      }
 +      if (!acc.isActive) {
 +        item.addEventListener('click', () => {
 +          void performAccountAction('switch', { email: acc.email });
@@ -642,10 +697,10 @@ index 2cf9d19..ccad515 100644
      const chk = el('chk-auto-switch-enabled');
      const ov = accountsUiState.overview || { autoSwitch: {} };
 diff --git a/src/renderer/styles.css b/src/renderer/styles.css
-index b76a4e7..9be836a 100644
+index b76a4e7..9c26bac 100644
 --- a/src/renderer/styles.css
 +++ b/src/renderer/styles.css
-@@ -1265,6 +1265,388 @@
+@@ -1265,6 +1265,435 @@
        color: #FF2E88;
      }
  
@@ -700,7 +755,7 @@ index b76a4e7..9be836a 100644
 +      top: 38px;
 +      right: 12px;
 +      z-index: 2147483646;
-+      width: 288px;
++      width: 332px;
 +      max-width: calc(100vw - 24px);
 +      padding: 8px;
 +      border-radius: 12px;
@@ -896,10 +951,10 @@ index b76a4e7..9be836a 100644
 +      width: 100%;
 +      box-sizing: border-box;
 +      display: flex;
-+      align-items: center;
-+      justify-content: space-between;
-+      gap: 8px;
-+      padding: 7px 8px;
++      flex-direction: column;
++      align-items: stretch;
++      gap: 5px;
++      padding: 8px 9px;
 +      border-radius: 8px;
 +      border: 1px solid transparent;
 +      background: rgba(127, 127, 127, 0.06);
@@ -907,6 +962,53 @@ index b76a4e7..9be836a 100644
 +      text-align: left;
 +      cursor: pointer;
 +      transition: background-color 0.12s ease, border-color 0.12s ease;
++    }
++
++    .acct-qm-item-top {
++      display: flex;
++      align-items: center;
++      justify-content: space-between;
++      gap: 8px;
++      width: 100%;
++    }
++
++    .acct-qm-quotas {
++      display: flex;
++      flex-direction: column;
++      gap: 3px;
++      width: 100%;
++    }
++
++    .acct-qm-qrow {
++      display: flex;
++      align-items: center;
++      justify-content: space-between;
++      gap: 6px;
++      font-size: 10.5px;
++      line-height: 1.35;
++    }
++
++    .acct-qm-qrow-left {
++      display: inline-flex;
++      align-items: center;
++      gap: 5px;
++      flex-shrink: 0;
++    }
++
++    .acct-qm-qlabel {
++      display: inline-block;
++      min-width: 24px;
++      font-weight: 600;
++      color: var(--ag-text-secondary);
++    }
++
++    .acct-qm-reset {
++      font-size: 10px;
++      color: var(--ag-text-secondary);
++      overflow: hidden;
++      text-overflow: ellipsis;
++      white-space: nowrap;
++      text-align: right;
 +    }
 +
 +    .acct-qm-item:hover:not(:disabled) {
