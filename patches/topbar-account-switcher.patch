@@ -248,7 +248,7 @@ index 9e7653a..8e75981 100644
        const loginOAuthCfg = resolveAntigravityOAuthConfig(oauthResolveOpts);
        let tokData;
 diff --git a/src/renderer/main.js b/src/renderer/main.js
-index 2cf9d19..7b89f69 100644
+index 2cf9d19..afa7fb9 100644
 --- a/src/renderer/main.js
 +++ b/src/renderer/main.js
 @@ -30399,6 +30399,9 @@ speedPkSelection = speedPkSelection.filter(v => v !== id);
@@ -309,7 +309,7 @@ index 2cf9d19..7b89f69 100644
      }
    }
  
-@@ -30663,6 +30677,454 @@ speedPkSelection = speedPkSelection.filter(v => v !== id);
+@@ -30663,6 +30677,429 @@ speedPkSelection = speedPkSelection.filter(v => v !== id);
    el('btn-quota-open-accounts-settings')?.addEventListener('click', () => openPluginAccountsTab());
    el('btn-quota-entry-refresh-accts')?.addEventListener('click', () => void refreshAccountsOverview({ silent: false, refreshAllRemote: true }));
    el('btn-keepalive-stop')?.addEventListener('click', () => void performAccountAction('stop_keepalive', { reason: 'manual_button' }));
@@ -380,69 +380,53 @@ index 2cf9d19..7b89f69 100644
 +    };
 +    const nowMs = Date.now();
 +
-+    const extractPoolInfo = (poolObj, key, label) => {
-+      if (!poolObj || poolObj.noPermission) return null;
-+      const buckets = Array.isArray(poolObj.buckets) ? poolObj.buckets.filter(Boolean) : [];
-+      const b5h = buckets.find(b => b.windowKey === '5h' || b.windowShort === '5h') || null;
-+      const b7d = buckets.find(b => b.windowKey === 'weekly' || b.windowShort === '7d') || null;
-+      const rows = [];
-+      const effCandidates = [];
-+
-+      if (b5h) {
-+        const pct = toPct(b5h.remainingFraction);
-+        if (pct !== null) {
-+          rows.push({ label: '5h', pct, text: fmtPct(pct), reset: formatResetLabelLive(b5h, nowMs) });
-+          effCandidates.push(pct);
-+        }
-+      }
-+      if (b7d) {
-+        const pct = toPct(b7d.remainingFraction);
-+        if (pct !== null) {
-+          rows.push({ label: '周', pct, text: fmtPct(pct), reset: formatResetLabelLive(b7d, nowMs) });
-+          effCandidates.push(pct);
-+        }
-+      }
-+      // 某些池（如 Gemini）有时只返回单个无 5h/7d 标签的汇总桶
-+      if (!rows.length && buckets.length) {
-+        const b0 = buckets[0];
-+        const pct = toPct(b0.remainingFraction ?? poolObj.remainingFraction);
-+        if (pct !== null) {
-+          rows.push({ label: '额度', pct, text: fmtPct(pct), reset: formatResetLabelLive(b0, nowMs) });
-+          effCandidates.push(pct);
-+        }
-+      } else if (!rows.length) {
-+        const pct = toPct(poolObj.remainingFraction);
-+        if (pct !== null) {
-+          rows.push({ label: '额度', pct, text: fmtPct(pct), reset: '' });
-+          effCandidates.push(pct);
-+        }
-+      }
-+
-+      if (!rows.length) return null;
-+      return {
-+        key,
-+        label,
-+        effectivePct: Math.min(...effCandidates),
-+        rows
-+      };
-+    };
-+
-+    const claudePool = extractPoolInfo(pools.find(p => p?.poolKey === 'shared_3p_pool'), 'claude', 'Claude');
-+    const geminiPool = extractPoolInfo(pools.find(p => p?.poolKey === 'shared_gemini_main'), 'gemini', 'Gemini');
-+    const poolGroups = [claudePool, geminiPool].filter(Boolean);
-+
-+    // 排序与推荐优先参考 Claude 有效额度（若无 Claude 池则回落到所有池的最大可用值）
-+    let effectivePct = null;
-+    if (claudePool) {
-+      effectivePct = claudePool.effectivePct;
-+    } else if (geminiPool) {
-+      effectivePct = geminiPool.effectivePct;
++    // 严格仅读取 Gemini 主池 (shared_gemini_main)，绝不混入 Claude/3P 等其他池
++    const geminiPool = pools.find(p => p && p.poolKey === 'shared_gemini_main' && !p.noPermission) || null;
++    if (!geminiPool) {
++      return { effectivePct: null, effectiveText: null, rows: [] };
 +    }
 +
++    const buckets = Array.isArray(geminiPool.buckets) ? geminiPool.buckets.filter(Boolean) : [];
++    const b5h = buckets.find(b => b.windowKey === '5h' || b.windowShort === '5h') || null;
++    const b7d = buckets.find(b => b.windowKey === 'weekly' || b.windowShort === '7d') || null;
++    const rows = [];
++    const effCandidates = [];
++
++    if (b5h) {
++      const pct = toPct(b5h.remainingFraction);
++      if (pct !== null) {
++        rows.push({ label: '5h', pct, text: fmtPct(pct), reset: formatResetLabelLive(b5h, nowMs) });
++        effCandidates.push(pct);
++      }
++    }
++    if (b7d) {
++      const pct = toPct(b7d.remainingFraction);
++      if (pct !== null) {
++        rows.push({ label: '周', pct, text: fmtPct(pct), reset: formatResetLabelLive(b7d, nowMs) });
++        effCandidates.push(pct);
++      }
++    }
++    // 若该账号远端仅返回单个汇总主限额桶 (model_configs_only)，如实显示 Gemini 主限额及刷新时间
++    if (!rows.length && buckets.length) {
++      const b0 = buckets[0];
++      const pct = toPct(b0.remainingFraction ?? geminiPool.remainingFraction);
++      if (pct !== null) {
++        rows.push({ label: '主限额', pct, text: fmtPct(pct), reset: formatResetLabelLive(b0, nowMs) });
++        effCandidates.push(pct);
++      }
++    } else if (!rows.length) {
++      const pct = toPct(geminiPool.remainingFraction);
++      if (pct !== null) {
++        rows.push({ label: '主限额', pct, text: fmtPct(pct), reset: '' });
++        effCandidates.push(pct);
++      }
++    }
++
++    const effectivePct = effCandidates.length ? Math.min(...effCandidates) : null;
 +    return {
 +      effectivePct,
 +      effectiveText: fmtPct(effectivePct),
-+      poolGroups
++      rows
 +    };
 +  }
 +
@@ -585,37 +569,28 @@ index 2cf9d19..7b89f69 100644
 +        subEl.className = 'acct-qm-sub';
 +        subEl.textContent = acc.authInvalid ? '授权已失效，请重新添加' : '缺少凭据，请重新登录添加';
 +        item.appendChild(subEl);
-+      } else if (Array.isArray(qInfo.poolGroups) && qInfo.poolGroups.length) {
++      } else if (Array.isArray(qInfo.rows) && qInfo.rows.length) {
 +        const qBox = document.createElement('div');
 +        qBox.className = 'acct-qm-quotas';
-+        for (const grp of qInfo.poolGroups) {
-+          const gEl = document.createElement('div');
-+          gEl.className = 'acct-qm-pool-group';
-+          const titleEl = document.createElement('div');
-+          titleEl.className = `acct-qm-pool-title is-${grp.key}`;
-+          titleEl.textContent = grp.label;
-+          gEl.appendChild(titleEl);
-+          for (const r of grp.rows) {
-+            const row = document.createElement('div');
-+            row.className = 'acct-qm-qrow';
-+            const left = document.createElement('span');
-+            left.className = 'acct-qm-qrow-left';
-+            const lbl = document.createElement('span');
-+            lbl.className = 'acct-qm-qlabel';
-+            lbl.textContent = r.label;
-+            const badge = document.createElement('span');
-+            badge.className = `acct-qm-quota${r.pct >= 50 ? ' is-good' : (r.pct >= 20 ? ' is-warn' : ' is-low')}`;
-+            badge.textContent = r.text;
-+            left.appendChild(lbl);
-+            left.appendChild(badge);
-+            const rst = document.createElement('span');
-+            rst.className = 'acct-qm-reset';
-+            rst.textContent = r.reset ? `刷新 ${r.reset}` : '未开始计时';
-+            row.appendChild(left);
-+            row.appendChild(rst);
-+            gEl.appendChild(row);
-+          }
-+          qBox.appendChild(gEl);
++        for (const r of qInfo.rows) {
++          const row = document.createElement('div');
++          row.className = 'acct-qm-qrow';
++          const left = document.createElement('span');
++          left.className = 'acct-qm-qrow-left';
++          const lbl = document.createElement('span');
++          lbl.className = 'acct-qm-qlabel';
++          lbl.textContent = r.label;
++          const badge = document.createElement('span');
++          badge.className = `acct-qm-quota${r.pct >= 50 ? ' is-good' : (r.pct >= 20 ? ' is-warn' : ' is-low')}`;
++          badge.textContent = r.text;
++          left.appendChild(lbl);
++          left.appendChild(badge);
++          const rst = document.createElement('span');
++          rst.className = 'acct-qm-reset';
++          rst.textContent = r.reset ? `刷新 ${r.reset}` : '未开始计时';
++          row.appendChild(left);
++          row.appendChild(rst);
++          qBox.appendChild(row);
 +        }
 +        item.appendChild(qBox);
 +      } else {
