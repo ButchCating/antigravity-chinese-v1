@@ -248,7 +248,7 @@ index 9e7653a..8e75981 100644
        const loginOAuthCfg = resolveAntigravityOAuthConfig(oauthResolveOpts);
        let tokData;
 diff --git a/src/renderer/main.js b/src/renderer/main.js
-index 2cf9d19..2345420 100644
+index 2cf9d19..8e1c9be 100644
 --- a/src/renderer/main.js
 +++ b/src/renderer/main.js
 @@ -30399,6 +30399,9 @@ speedPkSelection = speedPkSelection.filter(v => v !== id);
@@ -309,7 +309,7 @@ index 2cf9d19..2345420 100644
      }
    }
  
-@@ -30663,6 +30677,386 @@ speedPkSelection = speedPkSelection.filter(v => v !== id);
+@@ -30663,6 +30677,436 @@ speedPkSelection = speedPkSelection.filter(v => v !== id);
    el('btn-quota-open-accounts-settings')?.addEventListener('click', () => openPluginAccountsTab());
    el('btn-quota-entry-refresh-accts')?.addEventListener('click', () => void refreshAccountsOverview({ silent: false, refreshAllRemote: true }));
    el('btn-keepalive-stop')?.addEventListener('click', () => void performAccountAction('stop_keepalive', { reason: 'manual_button' }));
@@ -632,7 +632,57 @@ index 2cf9d19..2345420 100644
 +      void refreshAccountsOverview({ silent: true, refreshAllRemote: hasStaleQuota });
 +    }
 +  });
-+  el('acct-qm-refresh')?.addEventListener('click', () => void refreshAccountsOverview({ silent: false, refreshAllRemote: true }));
++  let topbarAccountRefreshing = false;
++  let topbarRefreshToastTimer = null;
++  el('acct-qm-refresh')?.addEventListener('click', async () => {
++    if (topbarAccountRefreshing) return;
++    topbarAccountRefreshing = true;
++    const refBtn = el('acct-qm-refresh');
++    if (refBtn) {
++      refBtn.disabled = true;
++      refBtn.textContent = '刷新中…';
++    }
++    if (topbarRefreshToastTimer) {
++      clearTimeout(topbarRefreshToastTimer);
++      topbarRefreshToastTimer = null;
++    }
++    accountsUiState.feedback = '正在刷新全部账号最新额度…';
++    accountsUiState.feedbackTone = 'info';
++    renderTopbarAccountQuickMenu(accountsUiState.overview, accountsUiState.feedback, 'info');
++    try {
++      const prevErrTone = accountsUiState.feedbackTone;
++      await Promise.all([
++        refreshAccountsOverview({ silent: false, refreshAllRemote: true }),
++        (typeof syncQuotaFromHost === 'function' ? syncQuotaFromHost(true, { manual: true }).catch(() => null) : Promise.resolve())
++      ]);
++      if (accountsUiState.feedbackTone !== 'error') {
++        const now = new Date();
++        const pad = (n) => String(n).padStart(2, '0');
++        const ts = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
++        accountsUiState.feedback = `已刷新全部账号额度 (${ts})`;
++        accountsUiState.feedbackTone = 'success';
++        renderTopbarAccountQuickMenu(accountsUiState.overview, accountsUiState.feedback, 'success');
++        topbarRefreshToastTimer = setTimeout(() => {
++          if (accountsUiState.feedbackTone === 'success' && String(accountsUiState.feedback || '').startsWith('已刷新全部账号额度')) {
++            accountsUiState.feedback = '';
++            renderTopbarAccountQuickMenu(accountsUiState.overview, '', 'info');
++          }
++        }, 4000);
++      } else if (prevErrTone !== 'error') {
++        renderTopbarAccountQuickMenu(accountsUiState.overview, accountsUiState.feedback, 'error');
++      }
++    } catch (err) {
++      accountsUiState.feedback = `刷新失败: ${err?.message || '未知错误'}`;
++      accountsUiState.feedbackTone = 'error';
++      renderTopbarAccountQuickMenu(accountsUiState.overview, accountsUiState.feedback, 'error');
++    } finally {
++      topbarAccountRefreshing = false;
++      if (refBtn) {
++        refBtn.disabled = false;
++        refBtn.textContent = '刷新';
++      }
++    }
++  });
 +  el('acct-qm-manage')?.addEventListener('click', () => {
 +    closeTopbarAccountMenu();
 +    openPluginAccountsTab();
